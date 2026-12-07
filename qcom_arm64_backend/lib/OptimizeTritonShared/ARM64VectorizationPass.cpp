@@ -84,8 +84,10 @@ static LogicalResult vectorizeLinalgOp(linalg::LinalgOp op, arm64VectorExtension
   auto innerLoopDim = op.getStaticLoopRanges()[numLoops - 1];
   DBG("innerLoopDim: " << innerLoopDim << '\n');
 
+  // Set by the tiling pass on a tile whose innermost loop has extent one.
+  bool innermostUnit = op->hasAttr(kUnitInnermostLoopAttr);
   bool useScalableVector = ShapedType::isDynamic(innerLoopDim) &&
-      (vectorExt != NEON) &&
+      !innermostUnit && (vectorExt != NEON) &&
       (linalg::isElementwise(op) || isa<linalg::ReduceOp>(op) ||
        isInnermostReduction(op) ||
        isa<linalg::MatvecOp>(op) || isa<linalg::MatmulOp>(op));
@@ -149,6 +151,25 @@ static LogicalResult vectorizeLinalgOp(linalg::LinalgOp op, arm64VectorExtension
     // linalg.mmt4d is used in conjunction with linalg.pack which has padding
     // semantics, so we can assume the dims will match vec sizes.
     assumeDynamicDimsMatchVecSizes = true;
+  } else if (innermostUnit) {
+    // Vectorize the innermost loop whose extent is static and not one. Without
+    // one, the op stays a scalar loop.
+    SmallVector<int64_t> staticRanges = op.getStaticLoopRanges();
+    int64_t vecDim = -1;
+    for (int64_t d = int64_t(numLoops) - 2; d >= 0; --d) {
+      if (ShapedType::isDynamic(staticRanges[d]))
+        return failure();
+      if (staticRanges[d] != 1) {
+        vecDim = d;
+        break;
+      }
+    }
+    if (vecDim < 0) {
+      DBG("-> skipping vectorization: innermost loop has extent one.");
+      return failure();
+    }
+    vecSizes[vecDim] = staticRanges[vecDim];
+    DBG("Unit innermost loop; vectorizing loop " << vecDim << '\n');
   } else {
     vecSizes[innermostDim] =
         useScalableVector ? getScalableVectorSize(op) : innerLoopDim;

@@ -62,6 +62,11 @@ constexpr int64_t kSMETransposeMinElements = 1 << 19;
 // dynamically shaped tiles, vectorizes a marked tile as one ZA tile.
 constexpr llvm::StringLiteral kSMETransposeTileAttr = "arm64.sme_transpose_tile";
 
+// Set by the tiling pass on a tile whose innermost loop has extent one (e.g. the
+// k0 loop of a pack with K0 = 1). The vectorization pass does not vectorize
+// that loop: a scalable vector there is a masked strided read with one live lane.
+constexpr llvm::StringLiteral kUnitInnermostLoopAttr = "arm64.unit_innermost_loop";
+
 } // namespace triton
 } // namespace mlir
 

@@ -266,8 +266,16 @@ static LogicalResult tileLinalgOp(linalg::LinalgOp op, arm64VectorExtension vect
   // TODO: set tile size according to element type size
   tileSizes[numLoops - 1] = 8;
 
+  // A loop of extent one gets a tile of one, not a scalable tile: the tile
+  // would be min(1 - k0, 4*vscale) = 1, but the vectorizer can no longer prove
+  // that, and it would build a masked strided read with one live lane.
+  bool innermostUnit = vectorExt != NEON &&
+      op.getStaticLoopRanges()[numLoops - 1] == 1;
+  if (innermostUnit)
+    tileSizes[numLoops - 1] = 1;
+
   // For now only allow scalable vector on the last tile (inner most loop)
-  bool lastTileSizeScalable = vectorExt != NEON &&
+  bool lastTileSizeScalable = vectorExt != NEON && !innermostUnit &&
       (linalg::isElementwise(op) || isa<linalg::ReduceOp>(op) ||
       isa<linalg::MatvecOp>(op) || isa<linalg::MatmulOp>(op) ||
       isa<linalg::Mmt4DOp>(op) || isInnermostReduction(op));
@@ -309,6 +317,8 @@ static LogicalResult tileLinalgOp(linalg::LinalgOp op, arm64VectorExtension vect
   if (failed(tiledParallel)) {
     return failure();
   }
+  if (innermostUnit)
+    tiledParallel->op->setAttr(kUnitInnermostLoopAttr, rewriter.getUnitAttr());
   rewriter.replaceOp(tilingTarget, tiledParallel->tensorResults);
 
   return success();
