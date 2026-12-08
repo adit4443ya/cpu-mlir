@@ -43,10 +43,16 @@ func.func @hoist_packed_accumulator(%a: tensor<8x32x16xf32>, %b: tensor<8x16x64x
 // -----
 
 // The accumulator has another use in the loop, which needs it unpacked:
-// nothing is hoisted.
+// nothing is hoisted, the accumulator is still packed and unpacked inside the
+// loop (the packs are lowered to expand_shape/collapse_shape + transpose).
 // CHECK-LABEL: func.func @no_hoist_other_use
-// CHECK:         scf.for {{.+}} -> (tensor<32x64xf32>, tensor<32x64xf32>)
-// CHECK:           linalg.mmt4d
+// CHECK:         scf.for {{.+}} iter_args(%[[ACC:.+]] = %{{.+}}, %{{.+}} = %{{.+}}) -> (tensor<32x64xf32>, tensor<32x64xf32>)
+// CHECK:           %[[EXP:.+]] = tensor.expand_shape %[[ACC]] {{.+}} into tensor<1x32x2x32xf32>
+// CHECK:           %[[PACKED:.+]] = linalg.transpose ins(%[[EXP]] : tensor<1x32x2x32xf32>) outs(%{{.+}} : tensor<1x2x32x32xf32>)
+// CHECK:           %[[M:.+]] = linalg.mmt4d {{.+}} outs(%[[PACKED]] : tensor<1x2x32x32xf32>)
+// CHECK:           %[[UNP:.+]] = linalg.transpose ins(%[[M]] : tensor<1x2x32x32xf32>) outs(%{{.+}} : tensor<1x32x2x32xf32>)
+// CHECK:           tensor.collapse_shape %[[UNP]] {{.+}} into tensor<32x64xf32>
+// CHECK:           scf.yield
 func.func @no_hoist_other_use(%a: tensor<32x16xf32>, %b: tensor<16x64xf32>, %init: tensor<32x64xf32>) -> (tensor<32x64xf32>, tensor<32x64xf32>) {
   %c0 = arith.constant 0 : index
   %c1 = arith.constant 1 : index

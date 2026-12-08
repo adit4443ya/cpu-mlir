@@ -52,9 +52,14 @@ struct LowerUnPackPattern : public OpRewritePattern<UnPackOp> {
   }
 };
 
-// In a loop that accumulates a matmul into a loop-carried tensor, such as the
-// k-loop of a Triton matmul, block packing packs the accumulator at the start
-// of every iteration and unpacks it at the end:
+// In a loop that accumulates a matmul into a loop-carried tensor, block
+// packing packs the accumulator at the start of every iteration and unpacks it
+// at the end. Such a loop comes from the kernel itself, not from tiling later in
+// our pipeline: a Triton matmul is blocked by the programmer, so each program
+// runs a k-loop over BLOCK_K strips with `acc += tl.dot(a, b)` on a
+// BLOCK_M x BLOCK_N block, and every tl.dot becomes a linalg.matmul inside that
+// loop. Block packing then rewrites each linalg.matmul into pack + mmt4d +
+// unpack in place:
 //
 //   scf.for ... iter_args(%acc = %init) {
 //     %p = linalg.pack %acc ...
@@ -88,14 +93,20 @@ static LogicalResult hoistPackedAccumulator(RewriterBase &rewriter,
   }
   // With padding, the unpack drops the padded rows and the next pack refills
   // them with the padding value, which the packed tensor would not do.
-  if (!pack || pack.getPaddingValue() ||
-      pack.getDestType() != unpack.getSourceType() ||
-      !pack.getDestType().hasStaticShape() ||
-      !unpack.getDestType().hasStaticShape() ||
-      pack.getInnerDimsPos() != unpack.getInnerDimsPos() ||
-      pack.getOuterDimsPerm() != unpack.getOuterDimsPerm() ||
-      pack.getStaticInnerTiles() != unpack.getStaticInnerTiles() ||
-      !pack.getInnerTiles().empty() || !unpack.getInnerTiles().empty())
+  if (!pack || pack.getPaddingValue())
+    return failure();
+  // The unpack must undo exactly this pack.
+  if (pack.getDestType() != unpack.getSourceType())
+    return failure();
+  if (!pack.getDestType().hasStaticShape() ||
+      !unpack.getDestType().hasStaticShape())
+    return failure();
+  if (pack.getInnerDimsPos() != unpack.getInnerDimsPos() ||
+      pack.getOuterDimsPerm() != unpack.getOuterDimsPerm())
+    return failure();
+  // Only static inner tiles, the same on both.
+  if (!pack.getInnerTiles().empty() || !unpack.getInnerTiles().empty() ||
+      pack.getStaticInnerTiles() != unpack.getStaticInnerTiles())
     return failure();
 
   Location loc = loop.getLoc();
@@ -186,7 +197,9 @@ public:
       return signalPassFailure();
     }
 
-    // Before the packs are lowered: the hoisting matches pack/unpack pairs.
+    // Hoist the matched pack/unpack pairs of loop-carried accumulators before
+    // lowering them: the hoisting looks for linalg.pack/linalg.unpack ops, which
+    // the lowering below turns into reshapes and transposes.
     hoistPackedAccumulators(getOperation());
 
     RewritePatternSet lowerPatterns(ctx);
