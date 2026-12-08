@@ -152,23 +152,22 @@ static LogicalResult vectorizeLinalgOp(linalg::LinalgOp op, arm64VectorExtension
     // semantics, so we can assume the dims will match vec sizes.
     assumeDynamicDimsMatchVecSizes = true;
   } else if (innermostUnit) {
-    // Vectorize the innermost loop whose extent is static and not one. Without
-    // one, the op stays a scalar loop.
-    SmallVector<int64_t> staticRanges = op.getStaticLoopRanges();
-    int64_t vecDim = -1;
-    for (int64_t d = int64_t(numLoops) - 2; d >= 0; --d) {
-      if (ShapedType::isDynamic(staticRanges[d]))
-        return failure();
-      if (staticRanges[d] != 1) {
-        vecDim = d;
-        break;
-      }
-    }
-    if (vecDim < 0) {
+    // The tiling pass put the scalable tile on a loop which is contiguous in
+    // every operand (kUnitInnermostVectorDimAttr), e.g. the n0 loop of the B
+    // pack: vectorize that loop with a scalable vector. Without the attribute
+    // every loop of the tile has extent one and it is left to the scalar
+    // lowering. A fixed-size vector is not used here: in a streaming function
+    // it would lower to NEON, which is illegal there without FEAT_SME_FA64.
+    auto vecDimAttr = op->getAttrOfType<IntegerAttr>(kUnitInnermostVectorDimAttr);
+    if (!vecDimAttr || vectorExt == NEON) {
       DBG("-> skipping vectorization: innermost loop has extent one.");
       return failure();
     }
-    vecSizes[vecDim] = staticRanges[vecDim];
+    unsigned vecDim = vecDimAttr.getInt();
+    if (vecDim >= numLoops)
+      return failure();
+    vecSizes[vecDim] = getScalableVectorSize(op);
+    scalableDims[vecDim] = true;
     DBG("Unit innermost loop; vectorizing loop " << vecDim << '\n');
   } else {
     vecSizes[innermostDim] =

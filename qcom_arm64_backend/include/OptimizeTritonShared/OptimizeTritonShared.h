@@ -67,6 +67,14 @@ constexpr llvm::StringLiteral kSMETransposeTileAttr = "arm64.sme_transpose_tile"
 // that loop: a scalable vector there is a masked strided read with one live lane.
 constexpr llvm::StringLiteral kUnitInnermostLoopAttr = "arm64.unit_innermost_loop";
 
+// Set by the tiling pass, next to kUnitInnermostLoopAttr, when an outer loop of
+// such an op is contiguous in every operand (e.g. the n0 loop of the B pack).
+// That loop got the scalable tile, and the vectorization pass puts the scalable
+// vector on it. Without this attribute the marked tile is one element and is
+// left to the scalar lowering.
+constexpr llvm::StringLiteral kUnitInnermostVectorDimAttr =
+    "arm64.unit_innermost_vector_dim";
+
 } // namespace triton
 } // namespace mlir
 

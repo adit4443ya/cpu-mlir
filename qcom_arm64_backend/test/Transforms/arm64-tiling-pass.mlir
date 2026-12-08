@@ -384,3 +384,41 @@ func.func @test_dynamic_innermost_loop(%arg0: tensor<?x?x?xf32>,
   } -> tensor<?x?x?xf32>
   return %0 : tensor<?x?x?xf32>
 }
+
+// The lowered pack of B (16x64 -> 2x16x32x1): the innermost loop (k0) has extent
+// one, and the n0 loop (loop 2) is contiguous in the input and in the output, so
+// the scalable tile goes there and the tile is marked with that loop.
+// CHECK-LABEL: func.func @test_unit_innermost_b_pack
+// CHECK:       [[VS:%.+]] = vector.vscale
+// CHECK:       [[STEP:%.+]] = arith.muli %{{.+}}, [[VS]]
+// CHECK:       scf.for {{.+}} to %c32 step [[STEP]]
+// CHECK:       linalg.transpose ins({{.+}} : tensor<1x1x1x?xf32>) outs({{.+}} : tensor<1x1x?x1xf32>)
+// CHECK-SAME:  {arm64.unit_innermost_loop, arm64.unit_innermost_vector_dim = 2 : index}
+// CHECK-SME-LABEL: func.func @test_unit_innermost_b_pack
+// CHECK-SME:       scf.for {{.+}} to %c32 step %c4_vscale
+// CHECK-SME:       linalg.transpose ins({{.+}} : tensor<1x1x1x?xf32>) outs({{.+}} : tensor<1x1x?x1xf32>)
+// CHECK-SME-SAME:  {arm64.unit_innermost_loop, arm64.unit_innermost_vector_dim = 2 : index}
+// CHECK-NEON-LABEL: func.func @test_unit_innermost_b_pack
+// CHECK-NEON-NOT:   arm64.unit_innermost
+func.func @test_unit_innermost_b_pack(%arg0: tensor<16x1x2x32xf32>,
+                                      %arg1: tensor<2x16x32x1xf32>) -> tensor<2x16x32x1xf32> {
+  %0 = linalg.transpose ins(%arg0 : tensor<16x1x2x32xf32>) outs(%arg1 : tensor<2x16x32x1xf32>) permutation = [2, 0, 3, 1]
+  return %0 : tensor<2x16x32x1xf32>
+}
+
+// The lowered pack of A (32x16 -> 1x16x32x1) reads A down a column: no loop is
+// contiguous in both operands, so every loop gets a tile of one and there is no
+// vector dim (scalar copies, not a strided vector read).
+// CHECK-LABEL: func.func @test_unit_innermost_a_pack
+// CHECK-NOT:   vector.vscale
+// CHECK:       linalg.transpose ins({{.+}} : tensor<1x1x1x1xf32>) outs({{.+}} : tensor<1x1x1x1xf32>)
+// CHECK-SAME:  {arm64.unit_innermost_loop}
+// CHECK-SME-LABEL: func.func @test_unit_innermost_a_pack
+// CHECK-SME-NOT:   vector.vscale
+// CHECK-SME:       linalg.transpose ins({{.+}} : tensor<1x1x1x1xf32>) outs({{.+}} : tensor<1x1x1x1xf32>)
+// CHECK-SME-SAME:  {arm64.unit_innermost_loop}
+func.func @test_unit_innermost_a_pack(%arg0: tensor<1x32x16x1xf32>,
+                                      %arg1: tensor<1x16x32x1xf32>) -> tensor<1x16x32x1xf32> {
+  %0 = linalg.transpose ins(%arg0 : tensor<1x32x16x1xf32>) outs(%arg1 : tensor<1x16x32x1xf32>) permutation = [0, 2, 1, 3]
+  return %0 : tensor<1x16x32x1xf32>
+}
