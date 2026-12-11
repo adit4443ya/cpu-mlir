@@ -1,5 +1,5 @@
-// RUN: arm64-mlir-opt %s -triton-arm64-linalg-tiling="vector-ext=sve" | FileCheck %s
-// RUN: arm64-mlir-opt %s -triton-arm64-linalg-tiling="vector-ext=sme" | FileCheck %s --check-prefix=CHECK-SME
+// RUN: arm64-mlir-opt %s -triton-arm64-linalg-tiling="vector-ext=sve" | FileCheck %s --check-prefixes=CHECK,CHECK-SCALABLE
+// RUN: arm64-mlir-opt %s -triton-arm64-linalg-tiling="vector-ext=sme" | FileCheck %s --check-prefixes=CHECK-SME,CHECK-SCALABLE
 // RUN: arm64-mlir-opt %s -triton-arm64-linalg-tiling="vector-ext=neon" | FileCheck %s --check-prefix=CHECK-NEON
 
 // CHECK-LABEL: func.func @test_elementwise_add
@@ -339,18 +339,12 @@ func.func @test_contiguous_copy(%src: memref<1024xf32>, %dst: memref<1024xf32>) 
 // The innermost loop has extent one (the k0 loop of a transpose pack with K0 = 1).
 // SVE and SME give it a tile of one, not 4 x vscale, and mark the tile so the
 // vectorizer does not put a scalable vector on it.
-// CHECK-LABEL: func.func @test_unit_innermost_loop
-// CHECK-NOT:   vector.vscale
-// CHECK:       linalg.generic
-// CHECK-SAME:  ins({{.+}} : tensor<1x1x1xf32>)
-// CHECK-SAME:  attrs = {arm64.unit_innermost_loop}
-// CHECK-NOT:   vector.vscale
-// CHECK-SME-LABEL: func.func @test_unit_innermost_loop
-// CHECK-SME-NOT:   vector.vscale
-// CHECK-SME:       linalg.generic
-// CHECK-SME-SAME:  ins({{.+}} : tensor<1x1x1xf32>)
-// CHECK-SME-SAME:  attrs = {arm64.unit_innermost_loop}
-// CHECK-SME-NOT:   vector.vscale
+// CHECK-SCALABLE-LABEL: func.func @test_unit_innermost_loop
+// CHECK-SCALABLE-NOT:   vector.vscale
+// CHECK-SCALABLE:       linalg.generic
+// CHECK-SCALABLE-SAME:  ins({{.+}} : tensor<1x1x1xf32>)
+// CHECK-SCALABLE-SAME:  attrs = {arm64.unit_innermost_loop}
+// CHECK-SCALABLE-NOT:   vector.vscale
 // NEON keeps its fixed tile and is not marked.
 // CHECK-NEON-LABEL: func.func @test_unit_innermost_loop
 // CHECK-NEON-NOT:   arm64.unit_innermost_loop
@@ -368,12 +362,9 @@ func.func @test_unit_innermost_loop(%arg0: tensor<?x?x1xf32>,
 }
 
 // The same op with a dynamic innermost loop still gets the scalable tile and no mark.
-// CHECK-LABEL: func.func @test_dynamic_innermost_loop
-// CHECK:       [[VSCALE:%.+]] = vector.vscale
-// CHECK-NOT:   arm64.unit_innermost_loop
-// CHECK-SME-LABEL: func.func @test_dynamic_innermost_loop
-// CHECK-SME:       [[VSCALE:%.+]] = vector.vscale
-// CHECK-SME-NOT:   arm64.unit_innermost_loop
+// CHECK-SCALABLE-LABEL: func.func @test_dynamic_innermost_loop
+// CHECK-SCALABLE:       [[VSCALE:%.+]] = vector.vscale
+// CHECK-SCALABLE-NOT:   arm64.unit_innermost_loop
 func.func @test_dynamic_innermost_loop(%arg0: tensor<?x?x?xf32>,
                                        %arg1: tensor<?x?x?xf32>) -> tensor<?x?x?xf32> {
   %0 = linalg.generic {indexing_maps = [#unit_in, #unit_out],
@@ -387,17 +378,15 @@ func.func @test_dynamic_innermost_loop(%arg0: tensor<?x?x?xf32>,
 
 // The lowered pack of B (16x64 -> 2x16x32x1): the innermost loop (k0) has extent
 // one, and the n0 loop (loop 2) is contiguous in the input and in the output, so
-// the scalable tile goes there and the tile is marked with that loop.
-// CHECK-LABEL: func.func @test_unit_innermost_b_pack
-// CHECK:       [[VS:%.+]] = vector.vscale
-// CHECK:       [[STEP:%.+]] = arith.muli %{{.+}}, [[VS]]
-// CHECK:       scf.for {{.+}} to %c32 step [[STEP]]
-// CHECK:       linalg.transpose ins({{.+}} : tensor<1x1x1x?xf32>) outs({{.+}} : tensor<1x1x?x1xf32>)
-// CHECK-SAME:  {arm64.unit_innermost_loop, arm64.unit_innermost_vector_dim = 2 : index}
-// CHECK-SME-LABEL: func.func @test_unit_innermost_b_pack
-// CHECK-SME:       scf.for {{.+}} to %c32 step %c4_vscale
-// CHECK-SME:       linalg.transpose ins({{.+}} : tensor<1x1x1x?xf32>) outs({{.+}} : tensor<1x1x?x1xf32>)
-// CHECK-SME-SAME:  {arm64.unit_innermost_loop, arm64.unit_innermost_vector_dim = 2 : index}
+// the 4 x vscale tile goes there and the tile is marked with that loop.
+// CHECK-SCALABLE-LABEL: func.func @test_unit_innermost_b_pack
+// CHECK-SCALABLE:       [[VSCALE:%.+]] = vector.vscale
+// CHECK-SCALABLE:       [[CONST4:%.+]] = arith.constant 4 : index
+// CHECK-SCALABLE:       [[STEP_S:%.+]] = arith.muli [[CONST4]], [[VSCALE]]
+// CHECK-SCALABLE:       [[C32:%.+]] = arith.constant 32 : index
+// CHECK-SCALABLE:       scf.for {{.+}} to [[C32]] step [[STEP_S]]
+// CHECK-SCALABLE:       linalg.transpose ins({{.+}} : tensor<1x1x1x?xf32>) outs({{.+}} : tensor<1x1x?x1xf32>)
+// CHECK-SCALABLE-SAME:  {arm64.unit_innermost_loop, arm64.unit_innermost_vector_dim = 2 : index}
 // CHECK-NEON-LABEL: func.func @test_unit_innermost_b_pack
 // CHECK-NEON-NOT:   arm64.unit_innermost
 func.func @test_unit_innermost_b_pack(%arg0: tensor<16x1x2x32xf32>,
@@ -409,14 +398,10 @@ func.func @test_unit_innermost_b_pack(%arg0: tensor<16x1x2x32xf32>,
 // The lowered pack of A (32x16 -> 1x16x32x1) reads A down a column: no loop is
 // contiguous in both operands, so every loop gets a tile of one and there is no
 // vector dim (scalar copies, not a strided vector read).
-// CHECK-LABEL: func.func @test_unit_innermost_a_pack
-// CHECK-NOT:   vector.vscale
-// CHECK:       linalg.transpose ins({{.+}} : tensor<1x1x1x1xf32>) outs({{.+}} : tensor<1x1x1x1xf32>)
-// CHECK-SAME:  {arm64.unit_innermost_loop}
-// CHECK-SME-LABEL: func.func @test_unit_innermost_a_pack
-// CHECK-SME-NOT:   vector.vscale
-// CHECK-SME:       linalg.transpose ins({{.+}} : tensor<1x1x1x1xf32>) outs({{.+}} : tensor<1x1x1x1xf32>)
-// CHECK-SME-SAME:  {arm64.unit_innermost_loop}
+// CHECK-SCALABLE-LABEL: func.func @test_unit_innermost_a_pack
+// CHECK-SCALABLE-NOT:   vector.vscale
+// CHECK-SCALABLE:       linalg.transpose ins({{.+}} : tensor<1x1x1x1xf32>) outs({{.+}} : tensor<1x1x1x1xf32>)
+// CHECK-SCALABLE-SAME:  {arm64.unit_innermost_loop}
 func.func @test_unit_innermost_a_pack(%arg0: tensor<1x32x16x1xf32>,
                                       %arg1: tensor<1x16x32x1xf32>) -> tensor<1x16x32x1xf32> {
   %0 = linalg.transpose ins(%arg0 : tensor<1x32x16x1xf32>) outs(%arg1 : tensor<1x16x32x1xf32>) permutation = [0, 2, 1, 3]

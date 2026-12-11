@@ -237,10 +237,30 @@ static LogicalResult tileConv1D(linalg::Conv1DNcwFcwOp op) {
 
 // For an op whose innermost loop has extent one: the loop to vectorize instead,
 // if there is one that is contiguous in every operand, i.e. the innermost
-// operand dimension whose size is not one is that loop in each operand. For the
-// lowered pack of B (16x64 -> 2x16x32x1) this is the n0 loop: each B row piece
-// is copied to a packed row piece. For the pack of A (32x16 -> 1x16x32x1) A is
-// read down a column, so there is none and the tile stays one element.
+// operand dimension whose size is not one is that loop in each operand.
+//
+// The lowered pack of B (16x64 -> 2x16x32x1) is a transpose of Bx = 16x1x2x32
+// (B expanded) into PB = 2x16x32x1, permutation [2, 0, 3, 1]:
+//
+//   for d0 = 0 to 2         // n1
+//     for d1 = 0 to 16      // k
+//       for d2 = 0 to 32    // n0: Bx innermost dim, PB innermost non-unit dim
+//         for d3 = 0 to 1   // k0: innermost loop, extent one
+//           PB[d0][d1][d2][d3] = Bx[d1][d3][d0][d2]
+//
+// d2 is the result here: each B row piece is copied to a packed row piece, so
+// it is tiled by 4 x vscale and the others by one:
+//
+//   for d0, d1 (step 1), d2 = 0 to 32 step 4 * vscale
+//     PB[d0][d1][d2 : d2 + 4 * vscale][0] = Bx[d1][0][d0][d2 : d2 + 4 * vscale]
+//
+// The pack of A (32x16 -> 1x16x32x1, Ax = 1x32x16x1, permutation [0, 2, 1, 3])
+//
+//   for d0 = 0 to 1, d1 = 0 to 16, d2 = 0 to 32, d3 = 0 to 1
+//     PA[d0][d1][d2][d3] = Ax[d0][d2][d1][d3]
+//
+// reads A down a column: the innermost non-unit dim is d1 in Ax and d2 in PA,
+// so there is none and every loop gets a tile of one.
 static std::optional<unsigned> getUnitInnermostVectorDim(linalg::LinalgOp op) {
   unsigned numLoops = op.getNumLoops();
   if (op.getNumParallelLoops() != numLoops)

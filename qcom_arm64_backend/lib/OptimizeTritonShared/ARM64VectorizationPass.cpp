@@ -84,10 +84,11 @@ static LogicalResult vectorizeLinalgOp(linalg::LinalgOp op, arm64VectorExtension
   auto innerLoopDim = op.getStaticLoopRanges()[numLoops - 1];
   DBG("innerLoopDim: " << innerLoopDim << '\n');
 
-  // Set by the tiling pass on a tile whose innermost loop has extent one.
+  // Set by the tiling pass on a tile whose innermost loop has extent one. That
+  // loop is static, so useScalableVector is already false for such a tile.
   bool innermostUnit = op->hasAttr(kUnitInnermostLoopAttr);
   bool useScalableVector = ShapedType::isDynamic(innerLoopDim) &&
-      !innermostUnit && (vectorExt != NEON) &&
+      (vectorExt != NEON) &&
       (linalg::isElementwise(op) || isa<linalg::ReduceOp>(op) ||
        isInnermostReduction(op) ||
        isa<linalg::MatvecOp>(op) || isa<linalg::MatmulOp>(op));
