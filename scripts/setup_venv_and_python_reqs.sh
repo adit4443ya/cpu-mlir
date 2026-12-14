@@ -8,6 +8,9 @@
 # ===------------------------------------------------------------------------===
 
 #!/bin/bash -x
+# Fail fast: a failed pip install (e.g. torch) must fail the CI step instead of
+# being masked by the exit status of the last command.
+set -euo pipefail
 
 SCRIPT_DIR="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
 ROOT_DIR="$SCRIPT_DIR/.."
@@ -18,13 +21,21 @@ source .venv/bin/activate
 pip install --upgrade pip
 pip install -r $ROOT_DIR/triton/python/requirements.txt
 pip install pytest numpy
-pip install \
-    --extra-index-url https://download.pytorch.org/whl/cpu \
-    -f https://github.com/llvm/torch-mlir-release/releases/expanded_assets/dev-wheels \
-    --pre \
+# Install PyTorch CPU packages from the PyTorch index only (avoids dependency confusion)
+pip install --pre \
+    --index-url https://download.pytorch.org/whl/cpu \
     torch==2.8.0+cpu \
     torchvision==0.23.0+cpu \
-    torch-mlir \
-    torchao==0.10.0+cpu \
-    torchtune==0.6.0+cpu \
-    transformers==4.52.4
+    torchao==0.10.0+cpu
+
+# torchtune and its dependencies (datasets, tiktoken, ...) are not on the PyTorch
+# index, so install them from PyPI; the torch packages above already satisfy its pins
+pip install torchtune==0.6.0
+
+# Install torch-mlir from GitHub releases (find-links, not an index)
+pip install --pre \
+    -f https://github.com/llvm/torch-mlir-release/releases/expanded_assets/dev-wheels \
+    torch-mlir
+
+# Install remaining packages from PyPI
+pip install transformers==4.52.4
