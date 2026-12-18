@@ -126,8 +126,10 @@ void addOptimizeTritonSharedPasses(mlir::OpPassManager &pm,
     arm64VectorExtension vec_ext) {
   // triton-shared emits one linalg.generic per elementwise op. Fusing them
   // avoids temporaries and keeps long chains (e.g. GELU) within the greedy
-  // rewrite limit of bubble-up-extract-slice.
-  pm.addPass(createLinalgElementwiseOpFusionPass());
+  // rewrite limit of bubble-up-extract-slice. Our version does not fuse a
+  // computing producer into a broadcast read, which would recompute it per
+  // broadcast element.
+  pm.addPass(createTritonARM64ElementwiseFusionPass());
   pm.addPass(createCanonicalizerPass());
   pm.addNestedPass<func::FuncOp>(createTritonARM64PuntBufferPass());
   pm.addNestedPass<func::FuncOp>(createTritonARM64RVOPass());
