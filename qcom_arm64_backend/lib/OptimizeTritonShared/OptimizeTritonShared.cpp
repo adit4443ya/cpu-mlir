@@ -57,8 +57,21 @@ struct CoalesceNonReductionLoopsPass
                            ? WalkResult::interrupt()
                            : WalkResult::advance();
               }).wasInterrupted();
-      if (!hasReduction)
-        (void)coalescePerfectlyNestedSCFForLoops(loop);
+      if (hasReduction)
+        return;
+      // The coalesced loop gets each original index back with a div/rem by
+      // the trip counts of the loops inside it. If such a trip count is only
+      // known at runtime, e.g. the scalable [4] column loop of a 2-D
+      // elementwise tile, that is a real udiv in every iteration (20 cycles
+      // of latency and throughput on Neoverse V2), which costs far more than
+      // the one loop it saves. Keep such nests as they are.
+      SmallVector<scf::ForOp> nest;
+      getPerfectlyNestedLoops(nest, loop);
+      if (llvm::any_of(llvm::drop_begin(nest), [](scf::ForOp inner) {
+            return !inner.getStaticTripCount().has_value();
+          }))
+        return;
+      (void)coalescePerfectlyNestedSCFForLoops(loop);
     });
   }
 };
