@@ -57,8 +57,19 @@ struct CoalesceNonReductionLoopsPass
                            ? WalkResult::interrupt()
                            : WalkResult::advance();
               }).wasInterrupted();
-      if (!hasReduction)
-        (void)coalescePerfectlyNestedSCFForLoops(loop);
+      if (hasReduction)
+        return;
+      // The coalesced loop recovers each index with a div/rem by the inner
+      // trip counts. If one is only known at runtime (e.g. a scalable inner
+      // loop), that is a udiv in every iteration, far more than the loop it
+      // saves, so keep such nests.
+      SmallVector<scf::ForOp> nest;
+      getPerfectlyNestedLoops(nest, loop);
+      if (llvm::any_of(llvm::drop_begin(nest), [](scf::ForOp inner) {
+            return !inner.getStaticTripCount().has_value();
+          }))
+        return;
+      (void)coalescePerfectlyNestedSCFForLoops(loop);
     });
   }
 };
