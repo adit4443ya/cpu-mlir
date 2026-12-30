@@ -1,0 +1,13 @@
+# the whole model: 1 token is where it should gain, 7 tokens must not change
+gpt2 sve Hello
+gpt2 sme Hello
+gpt2 sve
+# GPT-2 layers: tokens K N. 1 to 4 tokens are around the switch point for a large weight.
+conv1d 1 768 3072 sve f16
+conv1d 2 768 3072 sve f16
+conv1d 3 768 3072 sve f16
+conv1d 4 768 3072 sve f16
+conv1d 5 768 3072 sve f16
+conv1d 7 768 3072 sve f16
+conv1d 1 768 768 sve f16
+conv1d 1 3072 768 sve f16
