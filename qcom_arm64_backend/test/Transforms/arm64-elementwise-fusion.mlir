@@ -101,3 +101,169 @@ func.func @same_shape_fused(%x: tensor<1024xf32>) -> tensor<1024xf32> {
   } -> tensor<1024xf32>
   return %y : tensor<1024xf32>
 }
+
+// -----
+
+// An add read by 4 rows: 3 extra adds (cost 3 x 2) are cheaper than writing and
+// reading a temporary (cost 8).
+
+// CHECK-LABEL: func.func @add_4_copies_fused
+// CHECK:         linalg.generic
+// CHECK-NOT:     linalg.generic
+// CHECK:         return
+
+#id = affine_map<(d0, d1) -> (d0, d1)>
+#row = affine_map<(d0, d1) -> (d1)>
+#vec = affine_map<(d0) -> (d0)>
+func.func @add_4_copies_fused(%x: tensor<4x256xf32>, %v: tensor<256xf32>, %e: tensor<4x256xf32>) -> tensor<4x256xf32> {
+  %cst = arith.constant 3.0 : f32
+  %e0 = tensor.empty() : tensor<256xf32>
+  %p = linalg.generic {indexing_maps = [#vec, #vec], iterator_types = ["parallel"]} ins(%v : tensor<256xf32>) outs(%e0 : tensor<256xf32>) {
+  ^bb0(%in: f32, %out: f32):
+    %0 = arith.addf %in, %cst : f32
+    linalg.yield %0 : f32
+  } -> tensor<256xf32>
+  %y = linalg.generic {indexing_maps = [#id, #row, #id], iterator_types = ["parallel", "parallel"]} ins(%x, %p : tensor<4x256xf32>, tensor<256xf32>) outs(%e : tensor<4x256xf32>) {
+  ^bb0(%in: f32, %s: f32, %out: f32):
+    %0 = arith.mulf %in, %s : f32
+    linalg.yield %0 : f32
+  } -> tensor<4x256xf32>
+  return %y : tensor<4x256xf32>
+}
+
+// -----
+
+// With 5 rows the 4 extra adds cost as much as the temporary.
+
+// CHECK-LABEL: func.func @add_5_copies_not_fused
+// CHECK-COUNT-2: linalg.generic
+// CHECK:         return
+
+#id = affine_map<(d0, d1) -> (d0, d1)>
+#row = affine_map<(d0, d1) -> (d1)>
+#vec = affine_map<(d0) -> (d0)>
+func.func @add_5_copies_not_fused(%x: tensor<5x256xf32>, %v: tensor<256xf32>, %e: tensor<5x256xf32>) -> tensor<5x256xf32> {
+  %cst = arith.constant 3.0 : f32
+  %e0 = tensor.empty() : tensor<256xf32>
+  %p = linalg.generic {indexing_maps = [#vec, #vec], iterator_types = ["parallel"]} ins(%v : tensor<256xf32>) outs(%e0 : tensor<256xf32>) {
+  ^bb0(%in: f32, %out: f32):
+    %0 = arith.addf %in, %cst : f32
+    linalg.yield %0 : f32
+  } -> tensor<256xf32>
+  %y = linalg.generic {indexing_maps = [#id, #row, #id], iterator_types = ["parallel", "parallel"]} ins(%x, %p : tensor<5x256xf32>, tensor<256xf32>) outs(%e : tensor<5x256xf32>) {
+  ^bb0(%in: f32, %s: f32, %out: f32):
+    %0 = arith.mulf %in, %s : f32
+    linalg.yield %0 : f32
+  } -> tensor<5x256xf32>
+  return %y : tensor<5x256xf32>
+}
+
+// -----
+
+// A temporary of 1 MiB does not fit the L2 cache and costs more (11).
+
+// CHECK-LABEL: func.func @add_5_copies_large_fused
+// CHECK:         linalg.generic
+// CHECK-NOT:     linalg.generic
+// CHECK:         return
+
+#id = affine_map<(d0, d1) -> (d0, d1)>
+#row = affine_map<(d0, d1) -> (d1)>
+#vec = affine_map<(d0) -> (d0)>
+func.func @add_5_copies_large_fused(%x: tensor<5x262144xf32>, %v: tensor<262144xf32>, %e: tensor<5x262144xf32>) -> tensor<5x262144xf32> {
+  %cst = arith.constant 3.0 : f32
+  %e0 = tensor.empty() : tensor<262144xf32>
+  %p = linalg.generic {indexing_maps = [#vec, #vec], iterator_types = ["parallel"]} ins(%v : tensor<262144xf32>) outs(%e0 : tensor<262144xf32>) {
+  ^bb0(%in: f32, %out: f32):
+    %0 = arith.addf %in, %cst : f32
+    linalg.yield %0 : f32
+  } -> tensor<262144xf32>
+  %y = linalg.generic {indexing_maps = [#id, #row, #id], iterator_types = ["parallel", "parallel"]} ins(%x, %p : tensor<5x262144xf32>, tensor<262144xf32>) outs(%e : tensor<5x262144xf32>) {
+  ^bb0(%in: f32, %s: f32, %out: f32):
+    %0 = arith.mulf %in, %s : f32
+    linalg.yield %0 : f32
+  } -> tensor<5x262144xf32>
+  return %y : tensor<5x262144xf32>
+}
+
+// -----
+
+// One extra div already costs as much as the temporary.
+
+// CHECK-LABEL: func.func @div_2_copies_not_fused
+// CHECK-COUNT-2: linalg.generic
+// CHECK:         return
+
+#id = affine_map<(d0, d1) -> (d0, d1)>
+#row = affine_map<(d0, d1) -> (d1)>
+#vec = affine_map<(d0) -> (d0)>
+func.func @div_2_copies_not_fused(%x: tensor<2x256xf32>, %v: tensor<256xf32>, %e: tensor<2x256xf32>) -> tensor<2x256xf32> {
+  %cst = arith.constant 3.0 : f32
+  %e0 = tensor.empty() : tensor<256xf32>
+  %p = linalg.generic {indexing_maps = [#vec, #vec], iterator_types = ["parallel"]} ins(%v : tensor<256xf32>) outs(%e0 : tensor<256xf32>) {
+  ^bb0(%in: f32, %out: f32):
+    %0 = arith.divf %in, %cst : f32
+    linalg.yield %0 : f32
+  } -> tensor<256xf32>
+  %y = linalg.generic {indexing_maps = [#id, #row, #id], iterator_types = ["parallel", "parallel"]} ins(%x, %p : tensor<2x256xf32>, tensor<256xf32>) outs(%e : tensor<2x256xf32>) {
+  ^bb0(%in: f32, %s: f32, %out: f32):
+    %0 = arith.mulf %in, %s : f32
+    linalg.yield %0 : f32
+  } -> tensor<2x256xf32>
+  return %y : tensor<2x256xf32>
+}
+
+// -----
+
+// The dropped loop runs once, so nothing is computed twice.
+
+// CHECK-LABEL: func.func @rsqrt_unit_dim_fused
+// CHECK:         linalg.generic
+// CHECK-NOT:     linalg.generic
+// CHECK:         return
+
+#id = affine_map<(d0, d1) -> (d0, d1)>
+#row = affine_map<(d0, d1) -> (d1)>
+#vec = affine_map<(d0) -> (d0)>
+func.func @rsqrt_unit_dim_fused(%x: tensor<1x256xf32>, %v: tensor<256xf32>, %e: tensor<1x256xf32>) -> tensor<1x256xf32> {
+  %cst = arith.constant 3.0 : f32
+  %e0 = tensor.empty() : tensor<256xf32>
+  %p = linalg.generic {indexing_maps = [#vec, #vec], iterator_types = ["parallel"]} ins(%v : tensor<256xf32>) outs(%e0 : tensor<256xf32>) {
+  ^bb0(%in: f32, %out: f32):
+    %0 = math.rsqrt %in : f32
+    linalg.yield %0 : f32
+  } -> tensor<256xf32>
+  %y = linalg.generic {indexing_maps = [#id, #row, #id], iterator_types = ["parallel", "parallel"]} ins(%x, %p : tensor<1x256xf32>, tensor<256xf32>) outs(%e : tensor<1x256xf32>) {
+  ^bb0(%in: f32, %s: f32, %out: f32):
+    %0 = arith.mulf %in, %s : f32
+    linalg.yield %0 : f32
+  } -> tensor<1x256xf32>
+  return %y : tensor<1x256xf32>
+}
+
+// -----
+
+// An unknown number of copies is assumed to be large.
+
+// CHECK-LABEL: func.func @add_dynamic_copies_not_fused
+// CHECK-COUNT-2: linalg.generic
+// CHECK:         return
+
+#id = affine_map<(d0, d1) -> (d0, d1)>
+#row = affine_map<(d0, d1) -> (d1)>
+#vec = affine_map<(d0) -> (d0)>
+func.func @add_dynamic_copies_not_fused(%x: tensor<?x256xf32>, %v: tensor<256xf32>, %e: tensor<?x256xf32>) -> tensor<?x256xf32> {
+  %cst = arith.constant 3.0 : f32
+  %e0 = tensor.empty() : tensor<256xf32>
+  %p = linalg.generic {indexing_maps = [#vec, #vec], iterator_types = ["parallel"]} ins(%v : tensor<256xf32>) outs(%e0 : tensor<256xf32>) {
+  ^bb0(%in: f32, %out: f32):
+    %0 = arith.addf %in, %cst : f32
+    linalg.yield %0 : f32
+  } -> tensor<256xf32>
+  %y = linalg.generic {indexing_maps = [#id, #row, #id], iterator_types = ["parallel", "parallel"]} ins(%x, %p : tensor<?x256xf32>, tensor<256xf32>) outs(%e : tensor<?x256xf32>) {
+  ^bb0(%in: f32, %s: f32, %out: f32):
+    %0 = arith.mulf %in, %s : f32
+    linalg.yield %0 : f32
+  } -> tensor<?x256xf32>
+  return %y : tensor<?x256xf32>
+}
