@@ -95,6 +95,7 @@ supported = {
     "test_activations.py",
     "test_flash_attention.py",
     "test_matmul_fp16.py",
+    "test_matmul_blocks.py",
     "test_sum_reduce_triton.py",
     "test_transpose.py"
 }
