@@ -1,0 +1,14 @@
+# Triton: M K N. The pack is inside the k loop.
+triton 128 128 128 sme f32
+triton 256 256 256 sme f32
+triton 512 512 512 sme f32
+triton 1024 1024 1024 sme f32
+triton 179 167 321 sme f32
+# torch Linear: rows K N. The pack runs once.
+linear 1 768 768 sme f32
+linear 32 768 768 sme f32
+linear 128 768 768 sme f32
+linear 128 768 3072 sme f32
+linear 512 768 768 sme f32
+# must not change
+linear 128 768 768 sve f32
