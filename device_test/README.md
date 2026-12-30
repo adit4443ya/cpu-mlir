@@ -16,6 +16,8 @@ It matters when a model runs few tokens at a time: the f32 copy of the fp16 weig
 
 GPT-2 with 7 tokens compiles to the same code as A, so expect no change there.
 
+Run everything from the folder that holds both checkouts and the env scripts.
+
 ## 1. Build both
 ```bash
 git clone git@github.com:adit4443ya/cpu-mlir.git fusion-cost-model && cd fusion-cost-model && git switch fusion-cost-model && git submodule update --init --recursive && cd ..
@@ -35,8 +37,8 @@ Keep the phone idle. A and B run back to back for every case.
 ## 3. Correctness
 ```bash
 source env-B.sh
-cd $ARM64_BACKEND_PATH/python/examples   && python -m pytest -q --target sme test_activations.py triton_shared_examples/test_softmax.py
-cd $ARM64_BACKEND_PATH/python/torch-mlir && python -m pytest -q --target sme test_conv1d_fp16_torch.py test_layernorm_torch.py
+(cd $ARM64_BACKEND_PATH/python/examples && python -m pytest -q --target sme test_activations.py triton_shared_examples/test_softmax.py)
+(cd $ARM64_BACKEND_PATH/python/torch-mlir && python -m pytest -q --target sme test_conv1d_fp16_torch.py test_layernorm_torch.py)
 ```
 All must pass. The results are compared exactly.
 
