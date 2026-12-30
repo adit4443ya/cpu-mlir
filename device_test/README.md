@@ -14,6 +14,8 @@ GPT-2 run on SME (0 before). Only `sme` changes.
 
 These are counts, not time.
 
+Run everything from the folder that holds both checkouts and the env scripts.
+
 ## 1. Build both
 ```bash
 git clone git@github.com:adit4443ya/cpu-mlir.git sme-fp16 && cd sme-fp16 && git switch sme-fp16 && git submodule update --init --recursive && cd ..
@@ -33,8 +35,8 @@ Keep the phone idle. A and B run back to back for every case.
 ## 3. Correctness
 ```bash
 source env-B.sh
-cd $ARM64_BACKEND_PATH/python/examples   && python -m pytest -q --target sme test_matmul_fp16.py triton_shared_examples/test_matmul.py
-cd $ARM64_BACKEND_PATH/python/torch-mlir && python -m pytest -q --target sme test_matmul_fp16_torch.py test_batch_matmul_torch.py
+(cd $ARM64_BACKEND_PATH/python/examples && python -m pytest -q --target sme test_matmul_fp16.py triton_shared_examples/test_matmul.py)
+(cd $ARM64_BACKEND_PATH/python/torch-mlir && python -m pytest -q --target sme test_matmul_fp16_torch.py test_batch_matmul_torch.py)
 ```
 All must pass. The results are compared exactly.
 
