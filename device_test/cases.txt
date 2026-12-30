@@ -1,0 +1,20 @@
+# the whole model, 7 tokens and 1 token
+gpt2 sme
+gpt2 sme Hello
+# GPT-2 layers: tokens K N
+conv1d 1 768 3072 sme f16
+conv1d 7 768 2304 sme f16
+conv1d 7 768 3072 sme f16
+conv1d 7 3072 768 sme f16
+conv1d 128 768 3072 sme f16
+# attention: heads tokens dim
+attn 12 7 64 sme f16
+attn 12 64 64 sme f16
+attn 12 256 64 sme f16
+# Linear and Triton, fp16 against fp32
+linear 128 768 768 sme f16
+linear 128 768 768 sme f32
+triton 512 512 512 sme f16
+triton 512 512 512 sme f32
+# must not change
+gpt2 sve
