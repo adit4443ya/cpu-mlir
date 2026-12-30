@@ -11,6 +11,8 @@ On SME the A pack copied one float at a time. It now goes through one ZA tile. O
 
 These are counts, not time. From the measured pack costs we expect about 1.1-1.15x for Triton 512x512x512.
 
+Run everything from the folder that holds both checkouts and the env scripts.
+
 ## 1. Build both
 ```bash
 git clone git@github.com:adit4443ya/cpu-mlir.git sme-pack-za && cd sme-pack-za && git switch sme-pack-za && git submodule update --init --recursive && cd ..
@@ -30,8 +32,8 @@ Keep the phone idle. A and B run back to back for every case.
 ## 3. Correctness
 ```bash
 source env-B.sh
-cd $ARM64_BACKEND_PATH/python/examples   && python -m pytest -q --target sme test_matmul_blocks.py triton_shared_examples/test_matmul.py
-cd $ARM64_BACKEND_PATH/python/torch-mlir && python -m pytest -q --target sme test_linear_torch.py
+(cd $ARM64_BACKEND_PATH/python/examples && python -m pytest -q --target sme test_matmul_blocks.py triton_shared_examples/test_matmul.py)
+(cd $ARM64_BACKEND_PATH/python/torch-mlir && python -m pytest -q --target sme test_linear_torch.py)
 ```
 All must pass. The results are compared exactly.
 
