@@ -66,8 +66,12 @@ def TritonARM64ElementwiseFusion :
   let description = [{
     Upstream linalg-fuse-elementwise-ops, except that a producer that computes
     something is not fused into a consumer that reads it through a map that is
-    not a permutation, since it would be recomputed for every dropped loop.
+    not a permutation, since it would be recomputed for every dropped loop. On
+    SME, reshapes are not folded into named contractions (e.g. linalg.matmul)
+    either, since that rewrites them into a linalg.generic, which does not
+    reach the mmt4d lowering.
   }];
+  let options = [VectorExt];
   let constructor = "triton::createTritonARM64ElementwiseFusionPass()";
   let dependentDialects = ["mlir::affine::AffineDialect", "mlir::linalg::LinalgDialect",
                            "mlir::tensor::TensorDialect"];
@@ -83,7 +87,29 @@ def TritonARM64MatmulToMmt4D :
     Pass<"triton-arm64-matmul-to-mmt4d", "mlir::ModuleOp"> {
   let summary = "Pass to lower linalg.matmul to linalg.mmt4d.";
 
+  let options = [VectorExt];
+
   let constructor = "triton::createTritonARM64MatmulToMmt4DPass()";
+}
+
+def TritonARM64SMEWidening :
+    Pass<"triton-arm64-sme-widening", "func::FuncOp"> {
+  let summary = "Pair the fp16 outer products of a k loop for the widening FMOPA";
+  let description = [{
+    Unrolls loops that accumulate outer products of f16 vectors extended to f32
+    by two, so that arm-sme-outer-product-fusion turns each pair into one
+    widening FMOPA.
+  }];
+  let constructor = "triton::createTritonARM64SMEWideningPass()";
+  let dependentDialects = ["mlir::arith::ArithDialect", "mlir::scf::SCFDialect",
+                           "mlir::vector::VectorDialect"];
+}
+
+def TritonARM64SMEInterleave :
+    Pass<"triton-arm64-sme-interleave", "func::FuncOp"> {
+  let summary = "Interleave the inputs of a widening FMOPA before splitting them";
+  let constructor = "triton::createTritonARM64SMEInterleavePass()";
+  let dependentDialects = ["mlir::vector::VectorDialect"];
 }
 
 def TritonARM64SMEFuncOutline :

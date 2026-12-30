@@ -81,8 +81,10 @@ static void addOptimizationPassesForSME(mlir::OpPassManager &pm) {
   pm.addPass(createTritonARM64SMEFuncOutlinePass());
 
   pm.addPass(arm_sme::createVectorLegalizationPass());
+  pm.addNestedPass<func::FuncOp>(createTritonARM64SMEWideningPass());
   pm.addPass(createConvertVectorToArmSMEPass());
   pm.addNestedPass<func::FuncOp>(arm_sme::createOuterProductFusionPass());
+  pm.addNestedPass<func::FuncOp>(createTritonARM64SMEInterleavePass());
   pm.addNestedPass<func::FuncOp>(arm_sve::createLegalizeVectorStoragePass());
   pm.addPass(createArithToArmSMEConversionPass());
   pm.addPass(createConvertArmSMEToSCFPass());
@@ -139,14 +141,14 @@ void addOptimizeTritonSharedPasses(mlir::OpPassManager &pm,
   // avoids temporaries and keeps long chains (e.g. GELU) within the greedy
   // rewrite limit of bubble-up-extract-slice. Ours does not fuse a producer
   // where it would be recomputed.
-  pm.addPass(createTritonARM64ElementwiseFusionPass());
+  pm.addPass(createTritonARM64ElementwiseFusionPass({vec_ext}));
   pm.addPass(createCanonicalizerPass());
   pm.addNestedPass<func::FuncOp>(createTritonARM64PuntBufferPass());
   pm.addNestedPass<func::FuncOp>(createTritonARM64RVOPass());
   pm.addPass(createCanonicalizerPass());
   pm.addPass(createCSEPass());
   pm.addNestedPass<func::FuncOp>(createTritonARM64BubbleUpExtractSlicePass());
-  pm.addPass(createTritonARM64MatmulToMmt4DPass());
+  pm.addPass(createTritonARM64MatmulToMmt4DPass({vec_ext}));
   pm.addPass(createTritonARM64LinalgTilingPass({vec_ext}));
   pm.addNestedPass<func::FuncOp>(std::make_unique<CoalesceNonReductionLoopsPass>());
   pm.addPass(createTritonARM64LinalgVectorizationPass({vec_ext}));

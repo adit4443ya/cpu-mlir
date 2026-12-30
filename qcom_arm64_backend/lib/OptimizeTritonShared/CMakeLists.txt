@@ -1,6 +1,7 @@
 add_mlir_conversion_library(OptimizeTritonShared
         ARM64MatmulToMmt4DPass.cpp
         ARM64SMEFuncOutlinePass.cpp
+        ARM64SMEWideningPass.cpp
         ARM64TilingPass.cpp
         ARM64VectorizationPass.cpp
         ARM64VectorLoweringPass.cpp
@@ -28,6 +29,7 @@ add_mlir_conversion_library(OptimizeTritonShared
         MLIRLinalgTransforms
         MLIRPass
         MLIRSCFTransforms
+        MLIRSCFUtils
         MLIRSupport
         MLIRTensorTransforms
         MLIRTransforms

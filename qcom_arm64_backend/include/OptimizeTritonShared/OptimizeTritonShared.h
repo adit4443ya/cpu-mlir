@@ -31,8 +31,12 @@ std::unique_ptr<OperationPass<ModuleOp>> createTritonARM64LinalgVectorizationPas
 std::unique_ptr<OperationPass<ModuleOp>> createTritonARM64VectorLoweringPass(
     const TritonARM64VectorLoweringOptions &options = TritonARM64VectorLoweringOptions()
 );
-std::unique_ptr<OperationPass<ModuleOp>> createTritonARM64MatmulToMmt4DPass();
+std::unique_ptr<OperationPass<ModuleOp>> createTritonARM64MatmulToMmt4DPass(
+    const TritonARM64MatmulToMmt4DOptions &options = TritonARM64MatmulToMmt4DOptions()
+);
 std::unique_ptr<OperationPass<ModuleOp>> createTritonARM64SMEFuncOutlinePass();
+std::unique_ptr<OperationPass<func::FuncOp>> createTritonARM64SMEWideningPass();
+std::unique_ptr<OperationPass<func::FuncOp>> createTritonARM64SMEInterleavePass();
 
 // Whether `op` is a linalg.generic whose only reduction loop is the innermost
 // one, as torch-mlir emits for the max and sum of a softmax. Tiling and
@@ -52,7 +56,9 @@ std::unique_ptr<OperationPass<func::FuncOp>> createTritonARM64PuntBufferPass();
 
 std::unique_ptr<OperationPass<func::FuncOp>> createTritonARM64BubbleUpExtractSlicePass();
 
-std::unique_ptr<OperationPass<ModuleOp>> createTritonARM64ElementwiseFusionPass();
+std::unique_ptr<OperationPass<ModuleOp>> createTritonARM64ElementwiseFusionPass(
+    const TritonARM64ElementwiseFusionOptions &options = TritonARM64ElementwiseFusionOptions()
+);
 
 // Transposes with fewer elements than this keep the regular SVE path: below
 // it the per-call cost of streaming mode outweighs the ZA tile transpose

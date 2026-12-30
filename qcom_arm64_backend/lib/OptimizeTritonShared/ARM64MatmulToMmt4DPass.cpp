@@ -8,6 +8,7 @@
 // This file implements the conversion of linalg.matmul to a sequence of
 // linalg.pack, linalg.mmt4d, and linalg.unpack operations.
 //===----------------------------------------------------------------------===//
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/Linalg/Transforms/Transforms.h"
@@ -186,17 +187,233 @@ struct SpecializeGenericOpPattern : public LinalgSpecializationPattern {
   }
 };
 
+// A linalg.generic that casts every element of `input` to `elementType`.
+static Value castElements(OpBuilder &b, Location loc, Value input,
+                          Type elementType) {
+  auto type = cast<RankedTensorType>(input.getType());
+  Value empty = tensor::EmptyOp::create(
+      b, loc, tensor::getMixedSizes(b, loc, input), elementType);
+  AffineMap id = b.getMultiDimIdentityMap(type.getRank());
+  SmallVector<utils::IteratorType> loops(type.getRank(),
+                                         utils::IteratorType::parallel);
+  bool widen = elementType.getIntOrFloatBitWidth() >
+               type.getElementType().getIntOrFloatBitWidth();
+  return GenericOp::create(
+             b, loc, empty.getType(), input, empty, ArrayRef<AffineMap>{id, id},
+             loops,
+             [&](OpBuilder &nested, Location l, ValueRange args) {
+               Value v = widen ? arith::ExtFOp::create(nested, l, elementType,
+                                                       args[0])
+                                     .getResult()
+                               : arith::TruncFOp::create(nested, l, elementType,
+                                                         args[0])
+                                     .getResult();
+               linalg::YieldOp::create(nested, l, v);
+             })
+      .getResult(0);
+}
+
+// If the elements of `value` are f16 values extended to f32 by the producer,
+// returns the f16 tensor. With a null `rewriter` it only checks and returns
+// `value`. The producer may compute the f16 value, e.g. the
+// truncf of an fp16 layernorm, and a collapse_shape may follow it.
+static Value getF16Source(RewriterBase *rewriter, Value value) {
+  if (auto collapse = value.getDefiningOp<tensor::CollapseShapeOp>()) {
+    Value source = getF16Source(rewriter, collapse.getSrc());
+    if (!source || !rewriter)
+      return source;
+    auto type = cast<RankedTensorType>(collapse.getType());
+    return tensor::CollapseShapeOp::create(
+        *rewriter, collapse.getLoc(),
+        type.clone(getElementTypeOrSelf(source.getType())), source,
+        collapse.getReassociation());
+  }
+  auto producer = value.getDefiningOp<GenericOp>();
+  if (!producer || producer->getNumResults() != 1 ||
+      producer.getNumReductionLoops() != 0)
+    return nullptr;
+  auto yield = cast<linalg::YieldOp>(producer.getBody()->getTerminator());
+  auto ext = yield.getOperand(0).getDefiningOp<arith::ExtFOp>();
+  if (!ext || !ext.getIn().getType().isF16() || !ext.getType().isF32())
+    return nullptr;
+  // The init must not be read, since its type changes.
+  BlockArgument initArg = producer.getRegionOutputArgs().front();
+  if (!initArg.use_empty())
+    return nullptr;
+
+  // Only the extension: use its input.
+  auto arg = dyn_cast<BlockArgument>(ext.getIn());
+  if (arg && arg.getOwner() == producer.getBody()) {
+    OpOperand *input = producer.getMatchingOpOperand(arg);
+    if (producer.getMatchingIndexingMap(input).isIdentity() &&
+        producer.getMatchingIndexingMap(producer.getDpsInitOperand(0))
+            .isIdentity())
+      return input->get();
+  }
+  // Otherwise compute the f16 value only, unless something else needs the f32.
+  if (!producer->hasOneUse())
+    return nullptr;
+  if (!rewriter)
+    return value;
+  OpBuilder::InsertionGuard guard(*rewriter);
+  rewriter->setInsertionPoint(producer);
+  Location loc = producer.getLoc();
+  Value init = producer.getDpsInits()[0];
+  Value empty = tensor::EmptyOp::create(
+      *rewriter, loc, tensor::getMixedSizes(*rewriter, loc, init),
+      ext.getIn().getType());
+  auto narrow = GenericOp::create(
+      *rewriter, loc, empty.getType(), producer.getDpsInputs(), empty,
+      producer.getIndexingMapsArray(), producer.getIteratorTypesArray(),
+      [&](OpBuilder &b, Location l, ValueRange args) {
+        IRMapping mapping;
+        mapping.map(producer.getBody()->getArguments(), args);
+        for (Operation &op : producer.getBody()->without_terminator())
+          if (&op != ext.getOperation())
+            b.clone(op, mapping);
+        linalg::YieldOp::create(b, l, mapping.lookupOrDefault(ext.getIn()));
+      });
+  return narrow.getResult(0);
+}
+
+// matmul(extf(a), extf(b)) -> matmul(a, b) with an f32 accumulator, for SME.
+// torch-mlir extends the fp16 weights before every matmul, which writes an f32
+// copy of them on every run. The widening FMOPA takes the f16 values.
+template <typename MatmulLikeOp>
+struct FoldExtFIntoMatmul : public OpRewritePattern<MatmulLikeOp> {
+  using OpRewritePattern<MatmulLikeOp>::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(MatmulLikeOp op,
+                                PatternRewriter &rewriter) const override {
+    if (!op.hasPureTensorSemantics() || op.hasUserDefinedMaps())
+      return failure();
+    if (!getF16Source(nullptr, op.getInputs()[0]) ||
+        !getF16Source(nullptr, op.getInputs()[1]))
+      return rewriter.notifyMatchFailure(op, "inputs are not extended f16");
+    Value lhs = getF16Source(&rewriter, op.getInputs()[0]);
+    Value rhs = op.getInputs()[0] == op.getInputs()[1]
+                    ? lhs
+                    : getF16Source(&rewriter, op.getInputs()[1]);
+    rewriter.modifyOpInPlace(op, [&] {
+      op.getInputsMutable()[0].set(lhs);
+      op.getInputsMutable()[1].set(rhs);
+    });
+    // The body multiplies f32 values: build it again for f16 inputs.
+    auto mixed = MatmulLikeOp::create(rewriter, op.getLoc(),
+                                      op->getResultTypes(), op.getInputs(),
+                                      op.getOutputs());
+    rewriter.replaceOp(op, mixed->getResults());
+    return success();
+  }
+};
+
+// An fp16 matmul with an fp16 accumulator (tl.dot of f16 blocks) accumulates
+// in f32 on SME. An f16 ZA tile needs FMOPA (non-widening), which is
+// FEAT_SME_F16F16 and not part of the base SME.
+struct WidenF16Accumulator : public OpRewritePattern<MatmulOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(MatmulOp op,
+                                PatternRewriter &rewriter) const override {
+    if (!op.hasPureTensorSemantics() || op.hasUserDefinedMaps())
+      return failure();
+    auto isF16 = [](Value v) {
+      return getElementTypeOrSelf(v.getType()).isF16();
+    };
+    if (!isF16(op.getInputs()[0]) || !isF16(op.getInputs()[1]) ||
+        !isF16(op.getOutputs()[0]))
+      return failure();
+    Location loc = op.getLoc();
+    Value acc = castElements(rewriter, loc, op.getOutputs()[0],
+                             rewriter.getF32Type());
+    auto wide = MatmulOp::create(rewriter, loc, TypeRange{acc.getType()},
+                                 op.getInputs(), ValueRange{acc});
+    rewriter.replaceOp(op, castElements(rewriter, loc, wide->getResult(0),
+                                        rewriter.getF16Type()));
+    return success();
+  }
+};
+
+// batch_matmul -> a loop over the batch dim with one matmul each, for SME: the
+// tiling and vectorization for ZA handle linalg.mmt4d, not batch_mmt4d. The
+// batches are, for example, the heads of an attention block.
+struct UnrollBatchMatmul : public OpRewritePattern<BatchMatmulOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(BatchMatmulOp op,
+                                PatternRewriter &rewriter) const override {
+    if (!op.hasPureTensorSemantics() || op.hasUserDefinedMaps())
+      return failure();
+    Location loc = op.getLoc();
+    Value init = op.getOutputs()[0];
+    // The slice of one batch, without the batch dim.
+    auto batchSlice = [&](OpBuilder &b, Value tensor, Value batch) {
+      SmallVector<OpFoldResult> offsets(3, b.getIndexAttr(0));
+      SmallVector<OpFoldResult> strides(3, b.getIndexAttr(1));
+      SmallVector<OpFoldResult> sizes = tensor::getMixedSizes(b, loc, tensor);
+      offsets[0] = batch;
+      sizes[0] = b.getIndexAttr(1);
+      return std::make_tuple(offsets, sizes, strides);
+    };
+    auto extract = [&](OpBuilder &b, Value tensor, Value batch) -> Value {
+      auto [offsets, sizes, strides] = batchSlice(b, tensor, batch);
+      auto type = cast<RankedTensorType>(tensor.getType());
+      auto sliceType = RankedTensorType::get(type.getShape().drop_front(),
+                                             type.getElementType());
+      return tensor::ExtractSliceOp::create(b, loc, sliceType, tensor, offsets,
+                                            sizes, strides);
+    };
+    Value zero = arith::ConstantIndexOp::create(rewriter, loc, 0);
+    Value one = arith::ConstantIndexOp::create(rewriter, loc, 1);
+    Value numBatches = tensor::DimOp::create(rewriter, loc, init, 0);
+    auto loop = scf::ForOp::create(
+        rewriter, loc, zero, numBatches, one, init,
+        [&](OpBuilder &b, Location, Value batch, ValueRange args) {
+          Value lhs = extract(b, op.getInputs()[0], batch);
+          Value rhs = extract(b, op.getInputs()[1], batch);
+          Value acc = extract(b, args[0], batch);
+          Value result = MatmulOp::create(b, loc, TypeRange{acc.getType()},
+                                          ValueRange{lhs, rhs}, ValueRange{acc})
+                             ->getResult(0);
+          auto [offsets, sizes, strides] = batchSlice(b, args[0], batch);
+          Value next = tensor::InsertSliceOp::create(b, loc, result, args[0],
+                                                     offsets, sizes, strides);
+          scf::YieldOp::create(b, loc, next);
+        });
+    rewriter.replaceOp(op, loop.getResults());
+    return success();
+  }
+};
+
 struct TritonARM64MatmulToMmt4DPass
     : public ::impl::TritonARM64MatmulToMmt4DBase<TritonARM64MatmulToMmt4DPass> {
 public:
+  using TritonARM64MatmulToMmt4DBase::TritonARM64MatmulToMmt4DBase;
+
   void getDependentDialects(DialectRegistry &registry) const override {
-    registry.insert<func::FuncDialect, scf::SCFDialect,
+    registry.insert<arith::ArithDialect, func::FuncDialect, scf::SCFDialect,
                     tensor::TensorDialect>();
   }
 
   void runOnOperation() override {
     auto moduleOp = getOperation();
     auto ctx = moduleOp.getContext();
+
+    if (vectorExt == SME) {
+      RewritePatternSet f16Patterns(ctx);
+      f16Patterns.add<FoldExtFIntoMatmul<MatmulOp>,
+                      FoldExtFIntoMatmul<BatchMatmulOp>, WidenF16Accumulator>(
+          ctx);
+      if (failed(applyPatternsGreedily(moduleOp, std::move(f16Patterns))))
+        return signalPassFailure();
+
+      // After the f16 inputs are folded into the batch_matmul.
+      RewritePatternSet batchPatterns(ctx);
+      batchPatterns.add<UnrollBatchMatmul>(ctx);
+      if (failed(applyPatternsGreedily(moduleOp, std::move(batchPatterns))))
+        return signalPassFailure();
+    }
+
     RewritePatternSet patterns(ctx);
 
     ControlBlockPackMatmulFn controlFn =
@@ -233,6 +450,7 @@ public:
 } // namespace
 
 std::unique_ptr<OperationPass<ModuleOp>>
-triton::createTritonARM64MatmulToMmt4DPass() {
-  return std::make_unique<TritonARM64MatmulToMmt4DPass>();
+triton::createTritonARM64MatmulToMmt4DPass(
+    const TritonARM64MatmulToMmt4DOptions &options) {
+  return std::make_unique<TritonARM64MatmulToMmt4DPass>(options);
 }

@@ -56,18 +56,37 @@ static bool fusionRecomputes(OpOperand *fusedOperand) {
   return computesSomething(producer);
 }
 
+// Whether `op` is a named contraction, e.g. linalg.matmul.
+static bool isNamedContraction(Operation *op) {
+  auto linalgOp = dyn_cast_or_null<linalg::LinalgOp>(op);
+  return linalgOp && !isa<linalg::GenericOp>(op) &&
+         linalg::isaContractionOpInterface(linalgOp);
+}
+
 struct TritonARM64ElementwiseFusionPass
     : public ::impl::TritonARM64ElementwiseFusionBase<
           TritonARM64ElementwiseFusionPass> {
+  using TritonARM64ElementwiseFusionBase::TritonARM64ElementwiseFusionBase;
+
   void runOnOperation() override {
     Operation *op = getOperation();
     MLIRContext *context = op->getContext();
     RewritePatternSet patterns(context);
 
-    // Same control as upstream, used for the reshape and constant folds.
+    // Same control as upstream, used for the constant folds.
     linalg::ControlFusionFn defaultControlFn = [](OpOperand *fusedOperand) {
       Operation *producer = fusedOperand->get().getDefiningOp();
       return producer && producer->hasOneUse();
+    };
+    // Folding a reshape into a named contraction turns it into a generic with
+    // more dims, and then e.g. a layernorm is fused into it. On SME that costs
+    // the mmt4d lowering, so the reshape stays.
+    linalg::ControlFusionFn reshapeControlFn = [&](OpOperand *fusedOperand) {
+      if (vectorExt == SME &&
+          (isNamedContraction(fusedOperand->getOwner()) ||
+           isNamedContraction(fusedOperand->get().getDefiningOp())))
+        return false;
+      return defaultControlFn(fusedOperand);
     };
     linalg::ControlFusionFn elementwiseControlFn =
         [&](OpOperand *fusedOperand) {
@@ -85,7 +104,7 @@ struct TritonARM64ElementwiseFusionPass
     linalg::populateElementwiseOpsFusionPatterns(patterns,
                                                  elementwiseControlFn);
     linalg::populateFoldReshapeOpsByExpansionPatterns(patterns,
-                                                      defaultControlFn);
+                                                      reshapeControlFn);
     tensor::populateBubbleUpExpandShapePatterns(patterns);
 
     affine::AffineApplyOp::getCanonicalizationPatterns(patterns, context);
@@ -105,6 +124,7 @@ struct TritonARM64ElementwiseFusionPass
 } // namespace
 
 std::unique_ptr<OperationPass<ModuleOp>>
-triton::createTritonARM64ElementwiseFusionPass() {
-  return std::make_unique<TritonARM64ElementwiseFusionPass>();
+triton::createTritonARM64ElementwiseFusionPass(
+    const TritonARM64ElementwiseFusionOptions &options) {
+  return std::make_unique<TritonARM64ElementwiseFusionPass>(options);
 }

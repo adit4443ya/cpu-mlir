@@ -8,6 +8,7 @@
 // This file implements lowering ops in 'vector' dialect of inner loop so that
 // vector to llvm pass can convert to vectorized llvm-ir.
 //===----------------------------------------------------------------------===//
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
 #include "mlir/Dialect/Bufferization/Transforms/OneShotAnalysis.h"
 #include "mlir/Dialect/Bufferization/Transforms/OneShotModuleBufferize.h"
@@ -43,6 +44,36 @@ using namespace triton;
 
 namespace {
 
+// Like upstream vector::populateFoldArithExtensionPatterns (arith.extf only),
+// restricted to contractions that are not masked and have a non-unit parallel
+// dim, i.e. the outer-product shaped ones from a vectorized matmul. A dot
+// product with f16 operands into an f32 accumulator has no lowering and would
+// be left in the LLVM IR.
+struct FoldExtFIntoOuterProductContraction
+    : public OpRewritePattern<vector::ContractionOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(vector::ContractionOp op,
+                                PatternRewriter &rewriter) const override {
+    auto resultType = dyn_cast<VectorType>(op.getResultType());
+    if (op.isMasked() || !resultType ||
+        llvm::none_of(llvm::zip(resultType.getShape(),
+                                resultType.getScalableDims()),
+                      [](auto dim) {
+                        return std::get<0>(dim) > 1 || std::get<1>(dim);
+                      }))
+      return failure();
+    auto lhs = op.getLhs().getDefiningOp<arith::ExtFOp>();
+    auto rhs = op.getRhs().getDefiningOp<arith::ExtFOp>();
+    if (!lhs || !rhs)
+      return failure();
+    rewriter.replaceOpWithNewOp<vector::ContractionOp>(
+        op, lhs.getIn(), rhs.getIn(), op.getAcc(), op.getIndexingMapsAttr(),
+        op.getIteratorTypesAttr(), op.getKind());
+    return success();
+  }
+};
+
 static LogicalResult doVectorLowering(ModuleOp moduleOp, arm64VectorExtension vecExt) {
   MLIRContext *ctx = moduleOp.getContext();
   IRRewriter rewriter(ctx);
@@ -68,6 +99,12 @@ static LogicalResult doVectorLowering(ModuleOp moduleOp, arm64VectorExtension ve
   {
     RewritePatternSet patterns(ctx);
     vector::populateVectorReductionToContractPatterns(patterns);
+    // An fp16 mmt4d (f32 accumulator) is read -> arith.extf -> mulf -> reduce.
+    // The extf keeps the reduction-to-contract patterns from folding the
+    // broadcasts of the reads, so fold it into the contraction. The outer
+    // product lowering widens each vector itself.
+    if (vecExt == SME)
+      patterns.add<FoldExtFIntoOuterProductContraction>(ctx);
     vector::populateVectorTransferPermutationMapLoweringPatterns(patterns);
     transform::ApplyCanonicalizationPatternsOp canonicalizationPatterns;
     canonicalizationPatterns.populatePatterns(patterns);
