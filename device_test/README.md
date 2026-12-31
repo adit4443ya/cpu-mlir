@@ -1,20 +1,23 @@
 # Phone test: fusion cost model
 
-A = `rmsnorm-fix` (8cc5d2a, PR #27), B = `fusion-cost-model` = the same + 1 commit.
+A = `rmsnorm-fix` (8cc5d2a, PR #27), B = `fusion-cost-model` = the same + the cost rule.
 
 PR #27 never recomputes a producer in a broadcast read. This compares the cost of recomputing with the cost
-of a temporary: fuse if `(copies - 1) x op cost < temporary`. The costs come from our phone measurements.
+of a temporary, and counts that both the inputs and the temporary are read again for every copy:
+`(copies - 1) x (op + read inputs - read temporary) < write + read temporary`.
 
-It matters when a model runs few tokens at a time: the f32 copy of the fp16 weights is not written any more
-(2 layer GPT-2, 1 token: 78 MB of temporaries instead of 106 MB).
+First phone run (768x3072 weight, fp16, sve, ms per run), with a rule that did not count those reads:
 
-| GPT-2 layer 128x256, fp16 (qemu) | instructions A | B |
-|---|---|---|
-| 1 token | 212,131 | 132,807 |
-| 2 tokens | 365,361 | 298,389 |
-| 4 and 7 tokens | same | same |
+| rows | main | A | B, old rule |
+|---|---|---|---|
+| 1 | 1.84 | 2.62 | 1.83 |
+| 4 | 6.80 | 8.64 | 6.84 |
+| 5 | 8.50 | 10.69 | 10.71 |
+| 7 | 11.92 | 14.84 | 14.95 |
 
-GPT-2 with 7 tokens compiles to the same code as A, so expect no change there.
+The f32 copy of the weight has twice the bytes and is read down a column for every row, so it never pays off.
+Now the cast is recomputed for any number of rows. **Expect B to be about as fast as main at 5, 7 and 128 rows.**
+In GPT-2 the 8 weight casts are fused and nothing else changes.
 
 Run everything from the folder that holds both checkouts and the env scripts.
 
