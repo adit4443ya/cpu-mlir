@@ -62,11 +62,12 @@ def TritonARM64PuntBuffer :
 
 def TritonARM64ElementwiseFusion :
     Pass<"triton-arm64-elementwise-fusion", "mlir::ModuleOp"> {
-  let summary = "Elementwise fusion that does not recompute producers";
+  let summary = "Elementwise fusion that weighs recomputing against a temporary";
   let description = [{
     Upstream linalg-fuse-elementwise-ops, except that a producer that computes
-    something is not fused into a consumer that reads it through a map that is
-    not a permutation, since it would be recomputed for every dropped loop.
+    something and is read through a map that drops loops of the consumer is only
+    fused if reading its inputs and computing it again in every iteration of
+    those loops is cheaper than writing it to a temporary and reading that.
   }];
   let constructor = "triton::createTritonARM64ElementwiseFusionPass()";
   let dependentDialects = ["mlir::affine::AffineDialect", "mlir::linalg::LinalgDialect",
