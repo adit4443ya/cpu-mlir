@@ -267,3 +267,91 @@ func.func @add_dynamic_copies_not_fused(%x: tensor<?x256xf32>, %v: tensor<256xf3
   } -> tensor<?x256xf32>
   return %y : tensor<?x256xf32>
 }
+
+// -----
+
+// The f32 copy of a large f16 weight is read down a column for every row. It has
+// twice the bytes of the f16 weight, so it costs more however many rows there are.
+
+// CHECK-LABEL: func.func @weight_cast_strided_fused
+// CHECK:         linalg.generic
+// CHECK-NOT:     linalg.generic
+// CHECK:         return
+
+#a = affine_map<(d0, d1, d2) -> (d0, d2)>
+#w = affine_map<(d0, d1, d2) -> (d2, d1)>
+#c = affine_map<(d0, d1, d2) -> (d0, d1)>
+#id = affine_map<(d0, d1) -> (d0, d1)>
+func.func @weight_cast_strided_fused(%x: tensor<128x768xf32>, %w: tensor<768x3072xf16>, %acc: tensor<128x3072xf32>) -> tensor<128x3072xf32> {
+  %e0 = tensor.empty() : tensor<768x3072xf32>
+  %p = linalg.generic {indexing_maps = [#id, #id], iterator_types = ["parallel", "parallel"]} ins(%w : tensor<768x3072xf16>) outs(%e0 : tensor<768x3072xf32>) {
+  ^bb0(%in: f16, %out: f32):
+    %0 = arith.extf %in : f16 to f32
+    linalg.yield %0 : f32
+  } -> tensor<768x3072xf32>
+  %y = linalg.generic {indexing_maps = [#a, #w, #c], iterator_types = ["parallel", "parallel", "reduction"]} ins(%x, %p : tensor<128x768xf32>, tensor<768x3072xf32>) outs(%acc : tensor<128x3072xf32>) {
+  ^bb0(%l: f32, %r: f32, %out: f32):
+    %0 = arith.mulf %l, %r : f32
+    %1 = arith.addf %out, %0 : f32
+    linalg.yield %1 : f32
+  } -> tensor<128x3072xf32>
+  return %y : tensor<128x3072xf32>
+}
+
+// -----
+
+// A copy that fits the L2 cache is as cheap to read as the f16 weight, and saves
+// the casts.
+
+// CHECK-LABEL: func.func @weight_cast_small_not_fused
+// CHECK-COUNT-2: linalg.generic
+// CHECK:         return
+
+#a = affine_map<(d0, d1, d2) -> (d0, d2)>
+#w = affine_map<(d0, d1, d2) -> (d2, d1)>
+#c = affine_map<(d0, d1, d2) -> (d0, d1)>
+#id = affine_map<(d0, d1) -> (d0, d1)>
+func.func @weight_cast_small_not_fused(%x: tensor<128x64xf32>, %w: tensor<64x64xf16>, %acc: tensor<128x64xf32>) -> tensor<128x64xf32> {
+  %e0 = tensor.empty() : tensor<64x64xf32>
+  %p = linalg.generic {indexing_maps = [#id, #id], iterator_types = ["parallel", "parallel"]} ins(%w : tensor<64x64xf16>) outs(%e0 : tensor<64x64xf32>) {
+  ^bb0(%in: f16, %out: f32):
+    %0 = arith.extf %in : f16 to f32
+    linalg.yield %0 : f32
+  } -> tensor<64x64xf32>
+  %y = linalg.generic {indexing_maps = [#a, #w, #c], iterator_types = ["parallel", "parallel", "reduction"]} ins(%x, %p : tensor<128x64xf32>, tensor<64x64xf32>) outs(%acc : tensor<128x64xf32>) {
+  ^bb0(%l: f32, %r: f32, %out: f32):
+    %0 = arith.mulf %l, %r : f32
+    %1 = arith.addf %out, %0 : f32
+    linalg.yield %1 : f32
+  } -> tensor<128x64xf32>
+  return %y : tensor<128x64xf32>
+}
+
+// -----
+
+// Read along a row, the memory is less of the cost: the casts of 128 rows are
+// more than the copy.
+
+// CHECK-LABEL: func.func @weight_cast_contiguous_not_fused
+// CHECK-COUNT-2: linalg.generic
+// CHECK:         return
+
+#a = affine_map<(d0, d1, d2) -> (d0, d2)>
+#w = affine_map<(d0, d1, d2) -> (d1, d2)>
+#c = affine_map<(d0, d1, d2) -> (d0, d1)>
+#id = affine_map<(d0, d1) -> (d0, d1)>
+func.func @weight_cast_contiguous_not_fused(%x: tensor<128x768xf32>, %w: tensor<768x768xf16>, %acc: tensor<128x768xf32>) -> tensor<128x768xf32> {
+  %e0 = tensor.empty() : tensor<768x768xf32>
+  %p = linalg.generic {indexing_maps = [#id, #id], iterator_types = ["parallel", "parallel"]} ins(%w : tensor<768x768xf16>) outs(%e0 : tensor<768x768xf32>) {
+  ^bb0(%in: f16, %out: f32):
+    %0 = arith.extf %in : f16 to f32
+    linalg.yield %0 : f32
+  } -> tensor<768x768xf32>
+  %y = linalg.generic {indexing_maps = [#a, #w, #c], iterator_types = ["parallel", "parallel", "reduction"]} ins(%x, %p : tensor<128x768xf32>, tensor<768x768xf32>) outs(%acc : tensor<128x768xf32>) {
+  ^bb0(%l: f32, %r: f32, %out: f32):
+    %0 = arith.mulf %l, %r : f32
+    %1 = arith.addf %out, %0 : f32
+    linalg.yield %1 : f32
+  } -> tensor<128x768xf32>
+  return %y : tensor<128x768xf32>
+}

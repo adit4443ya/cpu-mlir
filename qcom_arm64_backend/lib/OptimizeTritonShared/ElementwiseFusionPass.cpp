@@ -59,6 +59,13 @@ constexpr int64_t kMathCost = 64;
 constexpr int64_t kTempCostL2 = 8;
 constexpr int64_t kTempCostLLC = 11;
 constexpr int64_t kTempCostDRAM = 27;
+// The read alone. In the L2 cache a load costs the same for f16 and f32, beyond
+// it the bytes count, and the cost is for 16 bytes.
+constexpr int64_t kReadCostL2 = 3;
+constexpr int64_t kReadCostLLC = 5;
+constexpr int64_t kReadCostDRAM = 9;
+// A read down a column loads one value at a time instead of four.
+constexpr int64_t kStridedReadFactor = 4;
 constexpr int64_t kTempBytesL2 = 128 << 10;
 constexpr int64_t kTempBytesLLC = 16 << 20;
 
@@ -100,13 +107,22 @@ static std::optional<int64_t> getBodyCost(linalg::LinalgOp op) {
 }
 
 // Whether fusing the producer of `fusedOperand` into its consumer is cheaper
-// than a temporary for its result. For each element of the producer,
+// than a temporary for its result. With `copies` the iterations of the dropped
+// loops, for each element of the producer:
 //
-//   fused:     (iterations of the dropped loops - 1) x cost of the body, extra
-//   not fused: one write and one read of the temporary
+//   fused:     copies x (read of the inputs + body)
+//   not fused: read of the inputs + body + write + copies x read of the temporary
+//
+// so fusing is cheaper if
+//
+//   (copies - 1) x (body + read of the inputs - read of the temporary)
+//     < write + read of the temporary
 //
 // e.g. RMSNorm's rsqrt(x), 128x1, read by a 128x768 generic through
-// (d0, d1) -> (d0, 0): 767 extra rsqrt per row against one store and load.
+// (d0, d1) -> (d0, 0): both reads cost the same, so 767 extra rsqrt per row
+// against one store and load. The f16 -> f32 cast of a 768x3072 weight is the
+// opposite: the temporary has twice the bytes of the f16 input and is read again
+// for every row, so it never pays off.
 static bool fusionIsCheaper(OpOperand *fusedOperand) {
   auto consumer = dyn_cast<linalg::LinalgOp>(fusedOperand->getOwner());
   auto producer = fusedOperand->get().getDefiningOp<linalg::LinalgOp>();
@@ -145,19 +161,45 @@ static bool fusionIsCheaper(OpOperand *fusedOperand) {
     return false;
   int64_t bits = std::max(8u, type.getElementTypeBitWidth());
   int64_t tempCost = kTempCostL2;
+  int64_t readCost = kReadCostL2;
+  bool inL2 = true;
   // A dynamic size is assumed to fit the L2 cache: fusing needs a gain that is
   // certain.
   if (type.hasStaticShape()) {
     int64_t bytes = type.getNumElements() * (bits / 8);
-    if (bytes > kTempBytesLLC)
+    inL2 = bytes <= kTempBytesL2;
+    if (bytes > kTempBytesLLC) {
       tempCost = kTempCostDRAM;
-    else if (bytes > kTempBytesL2)
+      readCost = kReadCostDRAM;
+    } else if (!inL2) {
       tempCost = kTempCostLLC;
+      readCost = kReadCostLLC;
+    }
   }
-  // Compare per 32 bits; divide first so that `copies` cannot overflow.
-  int64_t scaledTemp = tempCost * bits;
-  int64_t scaledBody = *bodyCost * 32;
-  return copies - 1 < llvm::divideCeil(scaledTemp, std::max<int64_t>(scaledBody, 1));
+
+  // The innermost loop walks a dimension of the producer that is not the last.
+  AffineExpr innermost =
+      getAffineDimExpr(map.getNumDims() - 1, map.getContext());
+  bool strided = llvm::is_contained(map.getResults().drop_back(), innermost);
+  // All costs from here on are for four values, times 32 to stay in integers.
+  auto getReadCost = [&](int64_t elementBits) {
+    return readCost * (inL2 ? 32 : elementBits) *
+           (strided ? kStridedReadFactor : 1);
+  };
+  int64_t costPerCopy = *bodyCost * 32 - getReadCost(bits);
+  for (OpOperand *input : producer.getDpsInputOperands()) {
+    auto inputType = dyn_cast<ShapedType>(input->get().getType());
+    // Scalars stay in a register.
+    if (!inputType || inputType.getRank() == 0)
+      continue;
+    if (!inputType.getElementType().isIntOrFloat())
+      return false;
+    costPerCopy += getReadCost(inputType.getElementTypeBitWidth());
+  }
+  if (costPerCopy <= 0)
+    return true;
+  // Divide first so that `copies` cannot overflow.
+  return copies - 1 < llvm::divideCeil(tempCost * bits, costPerCopy);
 }
 
 struct TritonARM64ElementwiseFusionPass

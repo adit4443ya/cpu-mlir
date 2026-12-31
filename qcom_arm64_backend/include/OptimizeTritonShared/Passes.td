@@ -66,8 +66,8 @@ def TritonARM64ElementwiseFusion :
   let description = [{
     Upstream linalg-fuse-elementwise-ops, except that a producer that computes
     something and is read through a map that drops loops of the consumer is only
-    fused if computing it again in every iteration of those loops is cheaper
-    than writing it to a temporary and reading it back.
+    fused if reading its inputs and computing it again in every iteration of
+    those loops is cheaper than writing it to a temporary and reading that.
   }];
   let constructor = "triton::createTritonARM64ElementwiseFusionPass()";
   let dependentDialects = ["mlir::affine::AffineDialect", "mlir::linalg::LinalgDialect",
