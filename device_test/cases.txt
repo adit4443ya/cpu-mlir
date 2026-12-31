@@ -1,0 +1,14 @@
+# Triton: M K N. The pack is inside the k loop.
+triton 256 256 256 sme f16
+triton 512 512 512 sme f16
+triton 512 512 512 sme f32
+triton 1024 1024 1024 sme f16
+# attention: heads tokens dim
+attn 12 7 64 sme f16
+attn 12 64 64 sme f16
+attn 12 256 64 sme f16
+# GPT-2 layer and Linear
+conv1d 7 768 3072 sme f16
+conv1d 128 768 3072 sme f16
+linear 128 768 768 sme f16
+gpt2 sme
