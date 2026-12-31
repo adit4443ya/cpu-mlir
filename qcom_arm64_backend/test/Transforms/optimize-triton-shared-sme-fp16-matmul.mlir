@@ -6,7 +6,7 @@
 // for each of the four ZA tiles, and no f32 FMOPA for an even k. The two rows
 // are interleaved whole, once per input.
 
-// SME-LABEL: func.func private @matmul_f16_sme_0(
+// SME-LABEL: func.func private @matmul_f16_sme_{{[0-9]}}(
 // SME-NOT:     "arm_sme.intr.mopa"
 // SME-COUNT-2: vector.interleave {{.+}} : vector<[8]xf16> -> vector<[16]xf16>
 // SME-NOT:     vector.interleave
@@ -15,6 +15,13 @@
 // SME:         "arm_sme.intr.mopa.wide"({{.+}}) <{tile_id = 2 : i32}>
 // SME:         "arm_sme.intr.mopa.wide"({{.+}}) <{tile_id = 3 : i32}>
 // SME-NOT:     "arm_sme.intr.mopa"
+
+// The pack of A goes through one f16 ZA tile, 32 rows of 16 at SVL 512.
+
+// SME-LABEL: func.func private @matmul_f16_sme_0(
+// SME-NOT:     memref.load
+// SME:         "arm_sme.intr.write.vert"({{.+}}) <{tile_id = 0 : i32}> : (i32, vector<[8]xi1>, vector<[8]xf16>) -> ()
+// SME:         "arm_sme.intr.st1h.horiz"({{.+}}) <{tile_id = 0 : i32}>
 // SVE-LABEL: func.func @matmul_f16(
 // SVE-NOT:     arm_sme
 func.func @matmul_f16(%a: memref<32x16xf16>, %b: memref<16x64xf16>, %c: memref<32x64xf32>) {
@@ -34,7 +41,7 @@ func.func @matmul_f16(%a: memref<32x16xf16>, %b: memref<16x64xf16>, %c: memref<3
 // MMT4D-LABEL: func.func @matmul_f16_acc_odd_k(
 // MMT4D:         linalg.mmt4d {{.*}}ins({{.+}} : tensor<1x17x32x1xf16>, tensor<2x17x32x1xf16>) outs({{.+}} : tensor<1x2x32x32xf32>)
 // MMT4D:         arith.truncf {{.+}} : f32 to f16
-// SME-LABEL: func.func private @matmul_f16_acc_odd_k_sme_0(
+// SME-LABEL: func.func private @matmul_f16_acc_odd_k_sme_{{[0-9]}}(
 // SME-NOT:     vector<[8]x[8]xf16>
 // SME:         "arm_sme.intr.mopa.wide"
 // SME:         "arm_sme.intr.mopa"({{.+}} : (vector<[4]xi1>, vector<[4]xi1>, vector<[4]xf32>, vector<[4]xf32>) -> ()
@@ -90,7 +97,7 @@ func.func @torch_fp16_linear(%x: tensor<1x32x64xf16>, %w: tensor<64x64xf16>) -> 
 // MMT4D:         scf.for {{.+}} to %[[C12]]
 // MMT4D:           linalg.mmt4d
 // MMT4D-NOT:     batch_m
-// SME-LABEL: func.func private @attention_sme_0(
+// SME-LABEL: func.func private @attention_sme_{{[0-9]}}(
 // SME:         "arm_sme.intr.mopa"
 // SVE-LABEL: func.func @attention(
 // SVE-NOT:     arm_sme
